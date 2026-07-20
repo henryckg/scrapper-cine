@@ -12,70 +12,8 @@ import { chromium } from 'playwright';
  *   - html: snapshot del contenedor para debug.
  */
 export async function getAvailableDates(url) {
-  const browser = await chromium.launch({
-    headless: true,
-    args: ['--disable-blink-features=AutomationControlled'],
-  });
-
-  const context = await browser.newContext({
-    userAgent:
-      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 ' +
-      '(KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36',
-    locale: 'es-CL',
-    timezoneId: 'America/Santiago',
-  });
-
-  const page = await context.newPage();
-
-  try {
-    await page.goto(url, { waitUntil: 'networkidle', timeout: 45000 });
-
-    // Esperar a que aparezca al menos un botón de fecha.
-    await page
-      .locator('div.mf-schedules-date-item')
-      .first()
-      .waitFor({ state: 'visible', timeout: 30000 });
-
-    // Pequeño buffer por si las fechas se renderizan progresivamente.
-    await page.waitForTimeout(800);
-
-    const items = await page.locator('div.mf-schedules-date-item').all();
-
-    const available = [];
-    for (const item of items) {
-      const text = (await item.innerText()).trim();
-      const iso = extractDateFromNode(item, text);
-      available.push(iso);
-    }
-
-    const html = await page
-      .locator('div.mf-schedules-date-item')
-      .first()
-      .evaluate((el) => el.parentElement?.outerHTML ?? el.outerHTML)
-      .catch(() => '');
-
-    return { available: available.filter(Boolean), html };
-  } finally {
-    await context.close();
-    await browser.close();
-  }
-}
-
-/**
- * Intenta extraer una fecha YYYY-MM-DD de un nodo de fecha.
- * Estrategias (en orden):
- *   1) data-date / data-value / datetime attribute
- *   2) Texto visible con formato "Jue 25 Jul" → se normaliza con el año actual.
- *
- * @param {import('playwright').Locator} node
- * @param {string} text
- * @returns {string|null}
- */
-function extractDateFromNode(node, text) {
-  // Nota: no podemos leer atributos de forma síncrona aquí; el caller ya tiene
-  // el texto visible. Para atributos habría que usar getAttribute fuera.
-  // Por ahora priorizamos texto visible y dejamos el atributo para una mejora futura.
-  return normalizeDateText(text);
+  const { available, html } = await getAvailableDatesDetailed(url);
+  return { available, html };
 }
 
 /**
@@ -88,7 +26,7 @@ function extractDateFromNode(node, text) {
 export function normalizeDateText(text) {
   if (!text) return null;
 
-  const trimmed = text.trim();
+  const trimmed = String(text).trim();
 
   // Ya es ISO (2026-07-25)
   const isoMatch = trimmed.match(/(\d{4})-(\d{2})-(\d{2})/);
@@ -118,14 +56,19 @@ export function normalizeDateText(text) {
 }
 
 /**
- * Versión con lectura de atributos, para uso en el scraper principal.
- * Devuelve { available, html } igual que getAvailableDates pero además
- * inspecciona data-date / datetime en cada item.
+ * Lanza un navegador Playwright con configuración anti-detección.
  */
-export async function getAvailableDatesDetailed(url) {
+async function launchBrowser() {
   const browser = await chromium.launch({
     headless: true,
-    args: ['--disable-blink-features=AutomationControlled'],
+    args: [
+      '--disable-blink-features=AutomationControlled',
+      '--disable-features=IsolateOrigins,site-per-process',
+      '--disable-dev-shm-usage',
+      '--no-sandbox',
+      '--disable-setuid-sandbox',
+      '--disable-gpu',
+    ],
   });
 
   const context = await browser.newContext({
@@ -134,17 +77,62 @@ export async function getAvailableDatesDetailed(url) {
       '(KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36',
     locale: 'es-CL',
     timezoneId: 'America/Santiago',
+    viewport: { width: 1366, height: 768 },
+    extraHTTPHeaders: {
+      'Accept-Language': 'es-CL,es;q=0.9,en;q=0.8',
+    },
   });
 
+  // Ocultar la propiedad navigator.webdriver (anti-detección básica).
+  await context.addInitScript(() => {
+    Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
+  });
+
+  return { browser, context };
+}
+
+/**
+ * Intenta extraer las fechas de la página. Si el selector no aparece,
+ * genera diagnósticos (screenshot + HTML dump + info de redirección)
+ * y los guarda en archivos para inspección desde los artifacts del workflow.
+ *
+ * @param {string} url
+ * @returns {Promise<{available: string[], html: string, raw: Array}>}
+ */
+export async function getAvailableDatesDetailed(url) {
+  const { browser, context } = await launchBrowser();
   const page = await context.newPage();
 
   try {
-    await page.goto(url, { waitUntil: 'networkidle', timeout: 45000 });
+    // domcontentloaded es más confiable que networkidle en CI
+    // (networkidle puede no alcanzarse nunca por analytics/polling).
+    await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 45000 });
+
+    // Esperar a que el selector esté adjunto al DOM (no necesariamente visible).
+    try {
+      await page
+        .locator('div.mf-schedules-date-item')
+        .first()
+        .waitFor({ state: 'attached', timeout: 15000 });
+    } catch {
+      // No apareció: generar diagnósticos para debug desde CI.
+      await dumpDiagnostics(page, url);
+      throw new Error(
+        'No se encontraron div.mf-schedules-date-item. ' +
+          'Verifica los artifacts del run (screenshot + page.html) para diagnosticar. ' +
+          'Causas comunes: geo-bloqueo (runner en US), anti-bot, o cambio de DOM.'
+      );
+    }
+
+    // Ahora sí esperar a que sea visible (por si está detrás de un loader).
     await page
       .locator('div.mf-schedules-date-item')
       .first()
-      .waitFor({ state: 'visible', timeout: 30000 });
-    await page.waitForTimeout(800);
+      .waitFor({ state: 'visible', timeout: 15000 })
+      .catch(() => {});
+
+    // Buffer por renderizado progresivo.
+    await page.waitForTimeout(1500);
 
     const raw = await page.evaluate(() => {
       const nodes = Array.from(document.querySelectorAll('div.mf-schedules-date-item'));
@@ -172,5 +160,41 @@ export async function getAvailableDatesDetailed(url) {
   } finally {
     await context.close();
     await browser.close();
+  }
+}
+
+/**
+ * Genera diagnósticos cuando el scraper falla en encontrar el selector.
+ * Guarda screenshot + HTML + info de la página en ./debug/ para descargar
+ * como artifact desde GitHub Actions.
+ */
+async function dumpDiagnostics(page, url) {
+  const finalUrl = page.url();
+  const title = await page.title().catch(() => '(sin título)');
+  const html = await page.content().catch(() => '');
+
+  console.error('=== DIAGNÓSTICO DE FALLA ===');
+  console.error(`URL solicitada : ${url}`);
+  console.error(`URL final      : ${finalUrl}`);
+  console.error(`Título página  : ${title}`);
+  console.error(`HTML (primeros 1500 chars):`);
+  console.error(html.slice(0, 1500));
+  console.error('=== FIN DIAGNÓSTICO ===');
+
+  // Guardar archivos para artifact (solo relevante en CI).
+  try {
+    const fs = await import('node:fs/promises');
+    const path = await import('node:path');
+    const debugDir = path.join(process.cwd(), 'debug');
+    await fs.mkdir(debugDir, { recursive: true });
+    await fs.writeFile(path.join(debugDir, 'page.html'), html, 'utf-8');
+    await fs.writeFile(
+      path.join(debugDir, 'info.txt'),
+      `URL solicitada: ${url}\nURL final: ${finalUrl}\nTítulo: ${title}\nTimestamp: ${new Date().toISOString()}\n`,
+      'utf-8'
+    );
+    await page.screenshot({ path: path.join(debugDir, 'screenshot.png'), fullPage: true }).catch(() => {});
+  } catch (e) {
+    console.error('No se pudieron guardar diagnósticos:', e.message);
   }
 }

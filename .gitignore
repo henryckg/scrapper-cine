@@ -5,3 +5,4 @@ state.json
 .DS_Store
 playwright-report/
 test-results/
+debug/

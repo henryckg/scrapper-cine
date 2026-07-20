@@ -45,6 +45,8 @@ jobs:
         run: pnpm exec playwright install --with-deps chromium
 
       - name: Run check
+        id: check
+        continue-on-error: true
         env:
           CINEMA_URL: ${{ vars.CINEMA_URL }}
           TARGET_DATE: ${{ inputs.target_date || vars.TARGET_DATE }}
@@ -52,3 +54,16 @@ jobs:
           GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
           NOTIFY_TO: ${{ secrets.NOTIFY_TO }}
         run: node src/index.js
+
+      - name: Upload diagnostics on failure
+        if: steps.check.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: debug-${{ github.run_id }}
+          path: debug/
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Propagate failure
+        if: steps.check.outcome == 'failure'
+        run: exit 1
