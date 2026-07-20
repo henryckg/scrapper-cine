@@ -1,0 +1,20 @@
+{
+  "name": "scrapper-cine",
+  "version": "1.0.0",
+  "description": "Alerta por email cuando Cinépolis Chile habilita los tickets para un día objetivo",
+  "type": "module",
+  "packageManager": "pnpm@9.12.0",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node src/index.js",
+    "test": "node tests/scraper.test.js",
+    "playwright:install": "playwright install --with-deps chromium"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.5",
+    "nodemailer": "^6.9.15",
+    "playwright": "^1.48.0"
+  }
+}

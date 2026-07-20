@@ -1,0 +1,55 @@
+name: check-tickets
+
+on:
+  schedule:
+    # Cada 10 minutos (límite razonable para GitHub Actions free tier)
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+    inputs:
+      target_date:
+        description: "Fecha objetivo (YYYY-MM-DD). Si se omite, usa la variable del repo."
+        required: false
+        type: string
+
+# Evitar runs solapados del mismo workflow
+concurrency:
+  group: check-tickets
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Playwright browser
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Run check
+        env:
+          CINEMA_URL: ${{ vars.CINEMA_URL }}
+          TARGET_DATE: ${{ inputs.target_date || vars.TARGET_DATE }}
+          GMAIL_USER: ${{ secrets.GMAIL_USER }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+          NOTIFY_TO: ${{ secrets.NOTIFY_TO }}
+        run: node src/index.js
