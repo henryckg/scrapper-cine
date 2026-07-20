@@ -62,26 +62,58 @@ pnpm test
 
 Valida la lógica de parsing de fechas con un fixture HTML que imita los `div.mf-schedules-date-item`.
 
-## Ejecución automática con GitHub Actions
+## Despliegue local con launchd (macOS)
 
-El workflow `.github/workflows/check.yml` corre cada 10 minutos y verifica la disponibilidad.
+El sitio puede devolver `403` a las IPs de GitHub Actions. Por eso, el despliegue recomendado es ejecutar el scraper localmente con `launchd`, usando tu conexión normal a Internet.
 
-### Configurar secrets y variables
+El LaunchAgent ejecuta el check al cargarlo y luego cada 10 minutos. El Mac debe estar encendido y conectado a Internet.
 
-En **Settings → Secrets and variables → Actions** del repo:
+### Instalar
 
-**Secrets:**
-- `GMAIL_USER`
-- `GMAIL_APP_PASSWORD`
-- `NOTIFY_TO`
+Desde la raíz del proyecto:
 
-**Variables** (Settings → Secrets and variables → Actions → Variables):
-- `CINEMA_URL` — la URL a monitorear
-- `TARGET_DATE` — el día objetivo
+```bash
+mkdir -p ~/Library/LaunchAgents
+cp launchd/com.scrapper-cine.plist ~/Library/LaunchAgents/
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.scrapper-cine.plist
+```
 
-### Trigger manual
+El archivo `launchd/com.scrapper-cine.plist` ya contiene las rutas absolutas de este equipo. Si mueves el proyecto, actualiza esas rutas antes de instalarlo.
 
-También puedes disparar el workflow manualmente desde la pestaña **Actions** con un input `target_date` para forzar un check puntual.
+### Verificar estado y logs
+
+```bash
+launchctl print gui/$(id -u)/com.scrapper-cine
+
+tail -f logs/launchd.out.log
+# En otra terminal, para errores:
+tail -f logs/launchd.error.log
+```
+
+### Ejecutar una prueba manual
+
+```bash
+pnpm start
+```
+
+La prueba manual usa las variables de `.env` y no depende de `launchd`.
+
+### Detener, reiniciar o desinstalar
+
+```bash
+# Detener temporalmente
+launchctl bootout gui/$(id -u)/com.scrapper-cine
+
+# Volver a iniciar después de modificar .env o el código
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.scrapper-cine.plist
+
+# Actualizar el plist instalado tras cambiarlo en el repo
+cp launchd/com.scrapper-cine.plist ~/Library/LaunchAgents/
+launchctl bootout gui/$(id -u)/com.scrapper-cine 2>/dev/null || true
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.scrapper-cine.plist
+```
+
+El workflow `.github/workflows/check.yml` se conserva para referencia, pero no debe usarse con `ubuntu-latest` para este scraper mientras Cinépolis bloquee las IPs de GitHub Actions.
 
 ## Cambiar de película o cine
 

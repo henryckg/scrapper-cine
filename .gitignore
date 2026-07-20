@@ -6,3 +6,4 @@ state.json
 playwright-report/
 test-results/
 debug/
+logs/
